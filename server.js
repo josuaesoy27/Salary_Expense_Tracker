@@ -2,22 +2,107 @@ const crypto = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const express = require("express");
+const { neon } = require("@neondatabase/serverless");
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
 const dataDirectory = path.join(__dirname, "data");
 const dataFile = path.join(dataDirectory, "transactions.json");
+let database;
 
 app.use(express.json({ limit: "10kb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
+function getDatabase() {
+  const connectionString = process.env.DATABASE_URL;
+
+  if (!connectionString) {
+    if (process.env.VERCEL) {
+      throw new Error("DATABASE_URL must be configured in Vercel to store transactions.");
+    }
+    return null;
+  }
+
+  if (!database) {
+    database = neon(connectionString);
+  }
+  return database;
+}
+
+async function ensureTransactionsTable(sql) {
+  await sql`
+    CREATE TABLE IF NOT EXISTS transactions (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
+      description TEXT NOT NULL,
+      amount NUMERIC(12, 2) NOT NULL CHECK (amount > 0),
+      transaction_date DATE NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+}
+
+function mapTransaction(row) {
+  return { ...row, amount: Number(row.amount) };
+}
+
 async function readTransactions() {
+  const sql = getDatabase();
+  if (sql) {
+    await ensureTransactionsTable(sql);
+    const rows = await sql`
+      SELECT id, type, description, amount::float8 AS amount,
+        TO_CHAR(transaction_date, 'YYYY-MM-DD') AS date
+      FROM transactions
+      ORDER BY transaction_date DESC, created_at DESC
+    `;
+    return rows.map(mapTransaction);
+  }
+
   const contents = await fs.readFile(dataFile, "utf8");
   return JSON.parse(contents);
 }
 
 async function saveTransactions(transactions) {
   await fs.writeFile(dataFile, `${JSON.stringify(transactions, null, 2)}\n`);
+}
+
+async function addTransaction(transaction) {
+  const sql = getDatabase();
+  if (sql) {
+    await ensureTransactionsTable(sql);
+    const [saved] = await sql`
+      INSERT INTO transactions (id, type, description, amount, transaction_date)
+      VALUES (${transaction.id}, ${transaction.type}, ${transaction.description},
+        ${transaction.amount}, ${transaction.date})
+      RETURNING id, type, description, amount::float8 AS amount,
+        TO_CHAR(transaction_date, 'YYYY-MM-DD') AS date
+    `;
+    return mapTransaction(saved);
+  }
+
+  const transactions = await readTransactions();
+  transactions.push(transaction);
+  await saveTransactions(transactions);
+  return transaction;
+}
+
+async function deleteTransaction(id) {
+  const sql = getDatabase();
+  if (sql) {
+    await ensureTransactionsTable(sql);
+    const deleted = await sql`DELETE FROM transactions WHERE id = ${id} RETURNING id`;
+    return deleted.length > 0;
+  }
+
+  const transactions = await readTransactions();
+  const remaining = transactions.filter((transaction) => transaction.id !== id);
+  if (remaining.length === transactions.length) {
+    return false;
+  }
+
+  await saveTransactions(remaining);
+  return true;
 }
 
 app.get("/api/transactions", async (req, res, next) => {
@@ -48,7 +133,6 @@ app.post("/api/transactions", async (req, res, next) => {
   }
 
   try {
-    const transactions = await readTransactions();
     const transaction = {
       id: crypto.randomUUID(),
       type,
@@ -57,9 +141,7 @@ app.post("/api/transactions", async (req, res, next) => {
       date
     };
 
-    transactions.push(transaction);
-    await saveTransactions(transactions);
-    res.status(201).json(transaction);
+    res.status(201).json(await addTransaction(transaction));
   } catch (error) {
     next(error);
   }
@@ -67,14 +149,10 @@ app.post("/api/transactions", async (req, res, next) => {
 
 app.delete("/api/transactions/:id", async (req, res, next) => {
   try {
-    const transactions = await readTransactions();
-    const remaining = transactions.filter((transaction) => transaction.id !== req.params.id);
-
-    if (remaining.length === transactions.length) {
+    if (!(await deleteTransaction(req.params.id))) {
       return res.status(404).json({ error: "Transaction not found." });
     }
 
-    await saveTransactions(remaining);
     res.status(204).end();
   } catch (error) {
     next(error);
@@ -89,7 +167,7 @@ app.use((error, req, res, next) => {
   res.status(500).json({ error: "Something went wrong. Please try again." });
 });
 
-async function start() {
+async function startLocalServer() {
   await fs.mkdir(dataDirectory, { recursive: true });
 
   try {
@@ -106,7 +184,11 @@ async function start() {
   });
 }
 
-start().catch((error) => {
-  console.error("Could not start the tracker:", error);
-  process.exitCode = 1;
-});
+module.exports = app;
+
+if (require.main === module) {
+  startLocalServer().catch((error) => {
+    console.error("Could not start the tracker:", error);
+    process.exitCode = 1;
+  });
+}
