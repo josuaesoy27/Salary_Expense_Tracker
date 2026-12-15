@@ -1,3 +1,7 @@
 node_modules/
 npm-debug.log*
 data/transactions.json
+.env
+.env*.local
+.vercel
+.env*
