@@ -159,7 +159,11 @@ td { height: 57px; padding: 8px 15px; border-top: 1px solid #f1f3f6; color: #687
 .amount-cell { color: #344052; font-weight: 600; text-align: right; white-space: nowrap; }
 .amount-cell.expense-amount { color: #dc7770; }
 .amount-heading { text-align: right; }
-.delete-button { display: grid; width: 28px; height: 28px; place-items: center; border: 0; border-radius: 6px; background: transparent; color: #a7afbb; font-size: 17px; }
+.row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.action-button { display: grid; width: 30px; height: 30px; place-items: center; border: 0; border-radius: 6px; background: transparent; color: #a7afbb; transition: background .15s, color .15s; }
+.action-button svg { width: 16px; height: 16px; }
+.action-button:focus-visible { outline: 2px solid #9e8aee; outline-offset: 1px; }
+.edit-button:hover { background: #f2efff; color: #7257d4; }
 .delete-button:hover { background: #fff1ef; color: #d8756e; }
 .empty-state { display: flex; min-height: 238px; flex-direction: column; align-items: center; justify-content: center; padding: 25px; text-align: center; }
 .empty-icon { display: grid; width: 37px; height: 37px; place-items: center; margin-bottom: 10px; border-radius: 12px; background: #f2efff; color: #8068dc; font-size: 17px; }

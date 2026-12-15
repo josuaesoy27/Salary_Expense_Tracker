@@ -87,6 +87,32 @@ async function addTransaction(transaction) {
   return transaction;
 }
 
+async function updateTransaction(transaction) {
+  const sql = getDatabase();
+  if (sql) {
+    await ensureTransactionsTable(sql);
+    const [updated] = await sql`
+      UPDATE transactions
+      SET type = ${transaction.type}, description = ${transaction.description},
+        amount = ${transaction.amount}, transaction_date = ${transaction.date}
+      WHERE id = ${transaction.id}
+      RETURNING id, type, description, amount::float8 AS amount,
+        TO_CHAR(transaction_date, 'YYYY-MM-DD') AS date
+    `;
+    return updated ? mapTransaction(updated) : null;
+  }
+
+  const transactions = await readTransactions();
+  const index = transactions.findIndex((item) => item.id === transaction.id);
+  if (index === -1) {
+    return null;
+  }
+
+  transactions[index] = transaction;
+  await saveTransactions(transactions);
+  return transaction;
+}
+
 async function deleteTransaction(id) {
   const sql = getDatabase();
   if (sql) {
@@ -105,6 +131,23 @@ async function deleteTransaction(id) {
   return true;
 }
 
+function isValidTransaction({ type, description, amount, date }) {
+  const parsedDate = new Date(`${date}T00:00:00.000Z`);
+
+  return (
+    ["income", "expense"].includes(type) &&
+    typeof description === "string" &&
+    Boolean(description.trim()) &&
+    description.trim().length <= 100 &&
+    typeof amount === "number" &&
+    Number.isFinite(amount) &&
+    amount > 0 &&
+    /^\d{4}-\d{2}-\d{2}$/.test(date || "") &&
+    !Number.isNaN(parsedDate.getTime()) &&
+    parsedDate.toISOString().slice(0, 10) === date
+  );
+}
+
 app.get("/api/transactions", async (req, res, next) => {
   try {
     res.json(await readTransactions());
@@ -114,34 +157,47 @@ app.get("/api/transactions", async (req, res, next) => {
 });
 
 app.post("/api/transactions", async (req, res, next) => {
-  const { type, description, amount, date } = req.body;
-  const parsedDate = new Date(`${date}T00:00:00.000Z`);
-
-  if (
-    !["income", "expense"].includes(type) ||
-    typeof description !== "string" ||
-    !description.trim() ||
-    description.trim().length > 100 ||
-    typeof amount !== "number" ||
-    !Number.isFinite(amount) ||
-    amount <= 0 ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(date || "") ||
-    Number.isNaN(parsedDate.getTime()) ||
-    parsedDate.toISOString().slice(0, 10) !== date
-  ) {
+  const input = req.body || {};
+  if (!isValidTransaction(input)) {
     return res.status(400).json({ error: "Enter a valid type, description, amount, and date." });
   }
 
   try {
     const transaction = {
       id: crypto.randomUUID(),
-      type,
-      description: description.trim(),
-      amount: Math.round(amount * 100) / 100,
-      date
+      type: input.type,
+      description: input.description.trim(),
+      amount: Math.round(input.amount * 100) / 100,
+      date: input.date
     };
 
     res.status(201).json(await addTransaction(transaction));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put("/api/transactions/:id", async (req, res, next) => {
+  const input = req.body || {};
+  if (!isValidTransaction(input)) {
+    return res.status(400).json({ error: "Enter a valid type, description, amount, and date." });
+  }
+
+  try {
+    const transaction = {
+      id: req.params.id,
+      type: input.type,
+      description: input.description.trim(),
+      amount: Math.round(input.amount * 100) / 100,
+      date: input.date
+    };
+    const updated = await updateTransaction(transaction);
+
+    if (!updated) {
+      return res.status(404).json({ error: "Transaction not found." });
+    }
+
+    res.json(updated);
   } catch (error) {
     next(error);
   }

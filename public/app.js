@@ -5,9 +5,12 @@ const dialog = document.querySelector("#transaction-dialog");
 const form = document.querySelector("#transaction-form");
 const errorMessage = document.querySelector("#form-error");
 const toast = document.querySelector("#toast");
+const dialogTitle = dialog.querySelector("h2");
+const submitButton = form.querySelector(".submit-button");
 
 let transactions = [];
 let toastTimeout;
+let editingTransactionId = null;
 
 const money = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -44,6 +47,22 @@ function formatDate(date) {
     year: "numeric",
     timeZone: "UTC"
   }).format(new Date(`${date}T00:00:00.000Z`));
+}
+
+function createIcon(pathData) {
+  const namespace = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(namespace, "svg");
+  const path = document.createElementNS(namespace, "path");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  path.setAttribute("d", pathData);
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.8");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  icon.append(path);
+  return icon;
 }
 
 function render() {
@@ -86,6 +105,8 @@ function render() {
     const badgeIcon = document.createElement("span");
     const amountCell = document.createElement("td");
     const actionCell = document.createElement("td");
+    const actions = document.createElement("div");
+    const editButton = document.createElement("button");
     const deleteButton = document.createElement("button");
     const isIncome = transaction.type === "income";
 
@@ -106,12 +127,22 @@ function render() {
 
     amountCell.className = `amount-cell${isIncome ? "" : " expense-amount"}`;
     amountCell.textContent = `${isIncome ? "+" : "−"}${money.format(transaction.amount)}`;
-    deleteButton.className = "delete-button";
+    actions.className = "row-actions";
+    editButton.className = "action-button edit-button";
+    editButton.type = "button";
+    editButton.setAttribute("aria-label", `Edit ${transaction.description}`);
+    editButton.title = "Edit transaction";
+    editButton.append(createIcon("M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"));
+    editButton.addEventListener("click", () => openDialog(transaction));
+    actions.append(editButton);
+    deleteButton.className = "action-button delete-button";
     deleteButton.type = "button";
-    deleteButton.textContent = "×";
     deleteButton.setAttribute("aria-label", `Delete ${transaction.description}`);
+    deleteButton.title = "Delete transaction";
+    deleteButton.append(createIcon("M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v6 M14 11v6"));
     deleteButton.addEventListener("click", () => deleteTransaction(transaction.id));
-    actionCell.append(deleteButton);
+    actions.append(deleteButton);
+    actionCell.append(actions);
 
     row.append(nameCell, dateCell, typeCell, amountCell, actionCell);
     transactionList.append(row);
@@ -127,12 +158,22 @@ async function loadTransactions() {
   }
 }
 
-function openDialog() {
+function openDialog(transaction = null) {
+  editingTransactionId = transaction ? transaction.id : null;
   form.reset();
-  const today = new Date();
-  form.elements.date.value = new Date(today.getTime() - today.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 10);
+  if (transaction) {
+    form.elements.type.value = transaction.type;
+    form.elements.description.value = transaction.description;
+    form.elements.amount.value = transaction.amount;
+    form.elements.date.value = transaction.date;
+  } else {
+    const today = new Date();
+    form.elements.date.value = new Date(today.getTime() - today.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 10);
+  }
+  dialogTitle.textContent = transaction ? "Edit transaction" : "Add transaction";
+  submitButton.textContent = transaction ? "Save changes" : "Save transaction";
   errorMessage.hidden = true;
   dialog.showModal();
   document.querySelector("#description").focus();
@@ -149,8 +190,8 @@ async function deleteTransaction(id) {
   }
 }
 
-document.querySelector("#add-transaction-button").addEventListener("click", openDialog);
-document.querySelector("#empty-add-button").addEventListener("click", openDialog);
+document.querySelector("#add-transaction-button").addEventListener("click", () => openDialog());
+document.querySelector("#empty-add-button").addEventListener("click", () => openDialog());
 document.querySelector("#close-dialog-button").addEventListener("click", () => dialog.close());
 document.querySelector("#cancel-button").addEventListener("click", () => dialog.close());
 filterSelect.addEventListener("change", render);
@@ -168,16 +209,26 @@ form.addEventListener("submit", async (event) => {
   };
 
   try {
-    const savedTransaction = await request("/api/transactions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(transaction)
-    });
-    transactions.push(savedTransaction);
-    filterSelect.value = "all";
+    const transactionId = editingTransactionId;
+    const savedTransaction = await request(
+      transactionId ? `/api/transactions/${encodeURIComponent(transactionId)}` : "/api/transactions",
+      {
+        method: transactionId ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(transaction)
+      }
+    );
+    if (transactionId) {
+      transactions = transactions.map((item) =>
+        item.id === transactionId ? savedTransaction : item
+      );
+    } else {
+      transactions.push(savedTransaction);
+      filterSelect.value = "all";
+    }
     render();
     dialog.close();
-    showToast("Transaction saved.");
+    showToast(transactionId ? "Transaction updated." : "Transaction saved.");
   } catch (error) {
     errorMessage.textContent = error.message;
     errorMessage.hidden = false;
